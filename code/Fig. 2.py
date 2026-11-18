@@ -1,4 +1,3 @@
-
 import warnings,xarray as xr,numpy as np,geopandas as gpd,matplotlib.pyplot as plt,matplotlib as mpl,os
 from pathlib import Path
 from scipy.stats import pearsonr,t as student_t
@@ -19,6 +18,7 @@ MIN_N=30
 eu_lon_min,eu_lon_max=-11.,57.;eu_lat_min,eu_lat_max=29,75.
 na_lon_min,na_lon_max=-167.27,-55.;na_lat_min,na_lat_max=9.58,74.99
 BLUE='#2166ac';ORANGE='#d95f02';GRAY='0.75'
+SIG_COLOR='#FF00FF';SIG_EDGE='none';SIG_SIZE=1.0;SIG_LW=0;SIG_ALPHA=1
 def format_lon(x,pos):return '0°' if np.isclose(x,0) else f'{abs(x):g}°{"E" if x>0 else "W"}'
 def format_lat(y,pos):return '0°' if np.isclose(y,0) else f'{abs(y):g}°{"N" if y>0 else "S"}'
 def temporal_std(da):
@@ -111,8 +111,7 @@ for model_name,npp_path in zip(model_names,npp_paths):
 slope_stack=xr.concat(slope_results,dim='model',join='outer');pval_stack=xr.concat(pval_results,dim='model',join='outer')
 slope_mean=slope_stack.mean('model',skipna=True)
 negative_support=((slope_stack<0)&(pval_stack<.05)).sum('model')
-positive_support=((slope_stack>0)&(pval_stack<.05)).sum('model')
-significant_consensus=((slope_mean<0)&(negative_support>=2))|((slope_mean>0)&(positive_support>=2))
+significant_consensus=(slope_mean<0)&(negative_support>=2)
 na_s=slope_mean.sel(longitude=slice(na_lon_min,na_lon_max),latitude=slice(na_lat_min,na_lat_max))
 eu_s=slope_mean.sel(longitude=slice(eu_lon_min,eu_lon_max),latitude=slice(eu_lat_min,eu_lat_max))
 na_sig_map=significant_consensus.sel(longitude=slice(na_lon_min,na_lon_max),latitude=slice(na_lat_min,na_lat_max))
@@ -133,8 +132,8 @@ ax_c=fig.add_subplot(gs[1,0]);ax_d=fig.add_subplot(gs[1,1])
 ax_e=fig.add_subplot(gs[2,0]);ax_f=fig.add_subplot(gs[2,1])
 im=ax_a.pcolormesh(na_s.longitude,na_s.latitude,na_s,cmap='RdBu_r',vmin=vmin,vmax=vmax,shading='nearest',alpha=.95)
 world.cx[na_lon_min:na_lon_max,na_lat_min:na_lat_max].boundary.plot(ax=ax_a,color='black',linewidth=.6,zorder=3)
-yy,xx=np.where(np.isfinite(na_s.values)&na_sig_map.values)
-ax_a.scatter(na_s.longitude.values[xx],na_s.latitude.values[yy],s=.5,c='black',linewidths=0,alpha=.7,zorder=4)
+yy,xx=np.where(np.isfinite(na_s.values)&(na_s.values<0)&na_sig_map.values)
+ax_a.scatter(na_s.longitude.values[xx],na_s.latitude.values[yy],s=SIG_SIZE,facecolors=SIG_COLOR,edgecolors=SIG_EDGE,marker='o',linewidths=SIG_LW,alpha=SIG_ALPHA,zorder=4)
 ax_a.set(xlim=(na_lon_min,na_lon_max),ylim=(na_lat_min,na_lat_max));ax_a.set_aspect(1.3,adjustable='box')
 ax_a.xaxis.set_major_formatter(FuncFormatter(format_lon));ax_a.yaxis.set_major_formatter(FuncFormatter(format_lat))
 cax=inset_axes(ax_a,width='36%',height='4.2%',loc='lower left',borderpad=2.4)
@@ -142,8 +141,8 @@ cb=fig.colorbar(im,cax=cax,orientation='horizontal',extend='both')
 cb.set_label('Trend in TRW/NPP (yr$^{-1}$)',fontsize=FS,labelpad=-3);cb.ax.tick_params(labelsize=FS)
 ax_b.pcolormesh(eu_s.longitude,eu_s.latitude,eu_s,cmap='RdBu_r',vmin=vmin,vmax=vmax,shading='nearest',alpha=.95)
 world.cx[eu_lon_min:eu_lon_max,eu_lat_min:eu_lat_max].boundary.plot(ax=ax_b,color='black',linewidth=.6,zorder=3)
-yy,xx=np.where(np.isfinite(eu_s.values)&eu_sig_map.values)
-ax_b.scatter(eu_s.longitude.values[xx],eu_s.latitude.values[yy],s=.5,c='black',linewidths=0,alpha=.7,zorder=4)
+yy,xx=np.where(np.isfinite(eu_s.values)&(eu_s.values<0)&eu_sig_map.values)
+ax_b.scatter(eu_s.longitude.values[xx],eu_s.latitude.values[yy],s=SIG_SIZE,facecolors=SIG_COLOR,edgecolors=SIG_EDGE,marker='o',linewidths=SIG_LW,alpha=SIG_ALPHA,zorder=4)
 ax_b.set(xlim=(eu_lon_min,eu_lon_max),ylim=(eu_lat_min,eu_lat_max));ax_b.set_aspect(1.3,adjustable='box');ax_b.yaxis.tick_right()
 ax_b.xaxis.set_major_formatter(FuncFormatter(format_lon));ax_b.yaxis.set_major_locator(MultipleLocator(10));ax_b.yaxis.set_major_formatter(FuncFormatter(format_lat))
 na_pct=plot_class_hist(ax_c,na_hist,na_hist_p,bins,'NA',True)
