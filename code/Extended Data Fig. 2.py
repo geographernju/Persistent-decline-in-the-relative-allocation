@@ -11,7 +11,7 @@ npptree_path=ROOT/'data/NPP and GPP/S2_npptree9-8/ISBA-CTRIP_S2_nppTree.nc'
 eu_shp_path=ROOT/'data/Map/Europe 7-class.shp'
 na_shp_path=ROOT/'data/Map/Koppen_1991_2020_NA_big7_simple.shp'
 out_png=ROOT/'results/Extended Data Fig. 2.png'
-models=[('ModNegExp (5+3)',ROOT/'data/Processed data/TRW/ModNegExp (5+3).nc','ModNegExp'),('SFRCS (5+3)',ROOT/'data/Processed data/TRW/SFRCS (5+3).nc','SFRCS'),('Spline (5+3)',ROOT/'data/Processed data/TRW/Spline (5+3).nc','Spline'),('AgeDepSpline (4+3)',ROOT/'data/Processed data/TRW/AgeDepSpline (4+3).nc','AgeDepSpline'),('AgeDepSpline (3+3)',ROOT/'data/Processed data/TRW/AgeDepSpline (3+3).nc','AgeDepSpline'),('AgeDepSpline (5+3) + nppTree',ROOT/'data/Processed data/TRW/AgeDepSpline (5+3).nc','AgeDepSpline')]
+models=[('ModNegExp (5+3)',ROOT/'data/Processed data/TRW/ModNegExp (5+3).nc','ModNegExp'),('SFRCS (5+3)',ROOT/'data/Processed data/TRW/SFRCS (5+3).nc','SFRCS'),('Spline (5+3)',ROOT/'data/Processed data/TRW/Spline (5+3).nc','Spline'),('AgeDepSpline (4+3)',ROOT/'data/Processed data/TRW/AgeDepSpline (4+3).nc','AgeDepSpline'),('AgeDepSpline (3+3)',ROOT/'data/Processed data/TRW/AgeDepSpline (3+3).nc','AgeDepSpline'),('AgeDepSpline (5+3) + NPPTREE',ROOT/'data/Processed data/TRW/AgeDepSpline (5+3).nc','AgeDepSpline')]
 plot_years=np.arange(1900,2026)
 def temporal_std(da):
     count=da.count('year');mean=da.mean('year',skipna=True)

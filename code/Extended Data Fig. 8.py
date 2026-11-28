@@ -1,199 +1,277 @@
-import os,numpy as np,pandas as pd,matplotlib.pyplot as plt,geopandas as gpd,xarray as xr
-from rasterio.transform import from_bounds
-from rasterio.features import rasterize
-from matplotlib.patches import Patch
-from matplotlib.ticker import MaxNLocator
+import re
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
 from pathlib import Path
-plt.rcParams['font.family']='Times New Roman'
-ROOT=Path('D:/')
-nc_path=ROOT/'data/Processed data/Sliding difference/Sliding difference1-1900-center.nc'
-na_shp_path=ROOT/'data/Map/Koppen_1991_2020_NA_big7_simple.shp'
-eu_shp_path=ROOT/'data/Map/Europe 7-class.shp'
-out_dir=ROOT / 'results'
-os.makedirs(out_dir,exist_ok=True)
-png_bar=ROOT / 'results/Extended Data Fig. 8.png'
-plt.rcParams['axes.unicode_minus']=False
-plt.rcParams['xtick.labelsize']=20
-plt.rcParams['ytick.labelsize']=22
-plt.rcParams['figure.dpi']=600
-ds=xr.open_dataset(nc_path)
-lon=ds['longitude'].values
-lat=ds['latitude'].values
-nx=lon.size
-ny=lat.size
-left=float(np.nanmin(lon))
-right=float(np.nanmax(lon))
-bottom=float(np.nanmin(lat))
-top=float(np.nanmax(lat))
-transform=from_bounds(left,bottom,right,top,nx,ny)
-var_names=[v for v in ds.data_vars if v.startswith('delta_') and ('68' in v or 'summer' in v.lower())]
-base_factors=[]
-for v in var_names:
-    base_factors.append(v.split('delta_')[1])
-base_factors=list(dict.fromkeys(base_factors))
-Moisture_keys=[s.lower() for s in ['pet_','VPD_','RH_']]
-temp_keys=[s.lower() for s in ['vap_','tmp_','stl1_']]
-rad_keys=[s.lower() for s in ['cld_']]
-drought_keys=[s.lower() for s in ['spei6_','spei12_','scpdsi_']]
-cat_map={}
-for f in base_factors:
-    s=f.lower()
-    if any(k in s for k in Moisture_keys):
-        cat_map[f]='Moisture'
-    elif any(k in s for k in temp_keys):
-        cat_map[f]='Temperature'
-    elif any(k in s for k in rad_keys):
-        cat_map[f]='Radiation'
-    elif any(k in s for k in drought_keys):
-        cat_map[f]='Drought'
-cat_order=['Moisture','Temperature','Radiation','Drought']
-final_factors=[f for c in cat_order for f in base_factors if cat_map.get(f)==c]
-gdf_na=gpd.read_file(na_shp_path)
-gdf_eu=gpd.read_file(eu_shp_path)
-if gdf_na.crs is None:
-    gdf_na=gdf_na.set_crs(epsg=4326)
-else:
-    gdf_na=gdf_na.to_crs(epsg=4326)
-if gdf_eu.crs is None:
-    gdf_eu=gdf_eu.set_crs(epsg=4326)
-else:
-    gdf_eu=gdf_eu.to_crs(epsg=4326)
-cand_fields=['zone_name','big7','ZONE','Class','class','class_simple','Koppen','KOPPEN','NAME','name']
-na_field=None
-for f in cand_fields:
-    if f in gdf_na.columns:
-        na_field=f
-        break
-eu_field=None
-for f in cand_fields:
-    if f in gdf_eu.columns:
-        eu_field=f
-        break
-if na_field is None:
-    raise ValueError('No valid climate-zone field found in the North America shapefile')
-if eu_field is None:
-    raise ValueError('No valid climate-zone field found in the Europe shapefile')
-base_zone_order=['A','B','C','Dfa','Dfb','D other','E']
-gdf_na=gdf_na[gdf_na[na_field].isin(base_zone_order)].copy()
-gdf_eu=gdf_eu[gdf_eu[eu_field].isin(base_zone_order)].copy()
-gdf_na['zone_name']=gdf_na[na_field]
-gdf_eu['zone_name']=gdf_eu[eu_field]
-gdf=pd.concat([gdf_na,gdf_eu],ignore_index=True)
-zones=['B','C','Dfa','Dfb','Warm','Cold','All']
-name_map={'B':'Arid','C':'Temperate','Dfa':'Dfa','Dfb':'Dfb','Warm':'Warm','Cold':'Cold','All':'All'}
-def median_ignore_nan(values,axis=None):
-    masked=np.ma.masked_invalid(values)
-    result=np.ma.median(masked,axis=axis)
-    return np.asarray(np.ma.filled(result,np.nan))
-def zone_mask_from_names(names):
-    geom=list(gdf[gdf['zone_name'].isin(names)].geometry)
-    if len(geom)==0:
-        return np.zeros((ny,nx),dtype=bool)
-    arr=rasterize([(g,1) for g in geom],out_shape=(ny,nx),transform=transform,fill=0,all_touched=True,dtype='uint8')
-    arr=np.flipud(arr)
-    return arr.astype(bool)
-zone_masks={
-    'B':zone_mask_from_names(['B']),
-    'C':zone_mask_from_names(['C']),
-    'Dfa':zone_mask_from_names(['Dfa']),
-    'Dfb':zone_mask_from_names(['Dfb']),
-    'Warm':zone_mask_from_names(['A','B','C','Dfa','Dfb']),
-    'Cold':zone_mask_from_names(['D other','E']),
-    'All':zone_mask_from_names(['A','B','C','Dfa','Dfb','D other','E'])
-}
-records=[]
-for z in zones:
-    m=zone_masks[z]
-    for f in final_factors:
-        var='delta_'+f
-        if var not in ds.data_vars:
-            med=np.nan
+from sklearn.decomposition import PCA
+from sklearn.preprocessing import StandardScaler
+from matplotlib.ticker import FuncFormatter, MultipleLocator
+
+ROOT = Path("D:/")
+data_dir = ROOT / "data/Processed data/GPP and NPP"
+warm_gpp_csv = data_dir / "warm_gpp.csv"
+warm_npp_csv = data_dir / "warm_npp.csv"
+cold_gpp_csv = data_dir / "cold_gpp.csv"
+cold_npp_csv = data_dir / "cold_npp.csv"
+out_png = ROOT / 'results/Extended Data Fig. 8.png'
+out_png.parent.mkdir(parents=True, exist_ok=True)
+
+plt.rcParams.update({
+    "font.family": "Times New Roman",
+    "mathtext.fontset": "stix",
+    "font.size": 22,
+    "xtick.labelsize": 20,
+    "ytick.labelsize": 20,
+    "savefig.dpi": 600,
+    "axes.unicode_minus": False
+})
+
+def load_df(path):
+    df = pd.read_csv(path)
+    df.columns = df.columns.astype(str).str.strip()
+
+    year_col = next((c for c in df.columns if c.lower() == "year"), None)
+    if year_col is None:
+        raise ValueError(f"Missing year column: {path}")
+
+    years = pd.to_numeric(df[year_col], errors="coerce")
+    valid = np.isfinite(years)
+    df = df.loc[valid].copy()
+    years = years.loc[valid]
+
+    if not np.all(years == np.floor(years)):
+        raise ValueError(f"Invalid annual coordinates: {path}")
+
+    df[year_col] = years.astype(int)
+    df = df.set_index(year_col).sort_index()
+
+    if df.empty:
+        raise ValueError(f"No valid annual records: {path}")
+    if df.index.duplicated().any():
+        raise ValueError(f"Duplicate years: {path}")
+
+    df = df.loc[:, ~df.columns.str.match(r"^Unnamed", case=False)]
+    df = df.apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    df = df.dropna(axis=1, how="all")
+
+    names = []
+    for column in df.columns:
+        name = re.sub(r"\.nc$", "", column, flags=re.IGNORECASE)
+        name = re.sub(r"^\d+_", "", name)
+        name = re.sub(r"_(S[123])_(gpp|npp)$", lambda m: "_" + m.group(1).upper(), name, flags=re.IGNORECASE)
+        name = re.sub(r"_(gpp|npp)$", "", name, flags=re.IGNORECASE)
+        names.append(name)
+    df.columns = names
+
+    if df.columns.duplicated().any():
+        duplicates = df.columns[df.columns.duplicated()].tolist()
+        raise ValueError(f"Duplicate model names after normalization: {duplicates}")
+    if df.shape[1] == 0:
+        raise ValueError(f"No numeric model columns: {path}")
+
+    print(f"{path.name}: years={len(df)}, models={df.shape[1]}")
+    print("Models:", df.columns.tolist())
+    return df
+
+def fit_pca_series(g, label):
+    g = g.replace([np.inf, -np.inf], np.nan).dropna(axis=1, how="all")
+    if g.shape[1] == 0:
+        raise ValueError(f"{label}: no model columns available for PCA")
+
+    variable = g.std(axis=0, ddof=0) > 0
+    g = g.loc[:, variable]
+    if g.shape[1] == 0:
+        raise ValueError(f"{label}: no varying model series")
+
+    g2 = g.dropna(axis=0, how="any")
+    if len(g2) < 3:
+        print(f"{label}: valid records per model")
+        print(g.notna().sum().to_string())
+        raise ValueError(f"{label}: only {len(g2)} complete years; check model coverage")
+
+    g2 = g2.loc[:, g2.std(axis=0, ddof=0) > 0]
+    if g2.shape[1] == 0:
+        raise ValueError(f"{label}: all model series are constant in the common period")
+
+    X = StandardScaler().fit_transform(g2.to_numpy(dtype=float))
+    p = PCA(n_components=1)
+    pc1 = p.fit_transform(X).ravel()
+    evr = float(p.explained_variance_ratio_[0])
+
+    ref = g2.mean(axis=1).to_numpy(dtype=float)
+    a, b = np.polyfit(pc1, ref, 1)
+    series = pd.Series(a * pc1 + b, index=g2.index)
+    series = series.reindex(np.arange(g2.index.min(), g2.index.max() + 1))
+
+    print(f"{label}: models={g2.shape[1]}, complete years={len(g2)}, period={g2.index.min()}-{g2.index.max()}, PC1={evr*100:.2f}%")
+    return series, evr
+
+def prep_block(gpp_csv, npp_csv, label):
+    g_gpp = load_df(gpp_csv)
+    g_npp = load_df(npp_csv)
+
+    common_models = g_gpp.columns.intersection(g_npp.columns, sort=False)
+    common_years = g_gpp.index.intersection(g_npp.index).sort_values()
+
+    if common_models.empty:
+        raise ValueError(f"{label}: no matching GPP and NPP model names")
+    if common_years.empty:
+        raise ValueError(f"{label}: no matching GPP and NPP years")
+
+    g_gpp = g_gpp.loc[:, common_models]
+    g_npp = g_npp.loc[:, common_models]
+
+    ratio = g_npp.loc[common_years, common_models].div(
+        g_gpp.loc[common_years, common_models].where(g_gpp.loc[common_years, common_models] != 0)
+    )
+    ratio = ratio.replace([np.inf, -np.inf], np.nan)
+
+    pc1_gpp, evr_gpp = fit_pca_series(g_gpp, f"{label} GPP")
+    pc1_npp, evr_npp = fit_pca_series(g_npp, f"{label} NPP")
+    pc1_ratio, evr_ratio = fit_pca_series(ratio, f"{label} NPP/GPP")
+
+    xmin = int(min(g_gpp.index.min(), g_npp.index.min(), ratio.index.min()))
+    xmax = int(max(g_gpp.index.max(), g_npp.index.max(), ratio.index.max()))
+
+    return {
+        "gpp_plot": g_gpp,
+        "npp_plot": g_npp,
+        "ratio_plot": ratio,
+        "pc1_gpp": pc1_gpp,
+        "pc1_npp": pc1_npp,
+        "pc1_ratio": pc1_ratio,
+        "evr_gpp": evr_gpp,
+        "evr_npp": evr_npp,
+        "evr_ratio": evr_ratio,
+        "xmin": xmin,
+        "xmax": xmax
+    }
+
+def set_3_sci_int_ticks(ax, exp=None):
+    ax.relim()
+    ax.autoscale_view(scalex=False, scaley=True)
+    y0, y1 = ax.get_ylim()
+    maximum = max(abs(y0), abs(y1))
+
+    if exp is None:
+        exp = int(np.floor(np.log10(maximum))) if maximum > 0 else 0
+
+    scale = 10.0 ** exp
+    ticks = np.linspace(y0, y1, 5)[1:-1]
+    step = (ticks[1] - ticks[0]) / scale
+    decimals = max(0, int(np.ceil(-np.log10(step)))) if step > 0 else 1
+
+    ax.set_yticks(ticks)
+    ax.set_ylim(y0, y1)
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda x, pos: f"{x/scale:.{decimals}f}"))
+    ax.yaxis.get_offset_text().set_visible(False)
+    ax.text(0.0, 1.015, rf"$\times10^{{{exp}}}$", transform=ax.transAxes, ha="left", va="bottom", fontsize=19)
+
+def set_3_float_ticks(ax, nd=3):
+    y0, y1 = ax.get_ylim()
+    ticks = np.linspace(y0, y1, 3)
+    ax.set_yticks(ticks)
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda x, pos: f"{x:.{nd}f}"))
+
+def mark_peak_year(ax, series):
+    valid = series.replace([np.inf, -np.inf], np.nan).dropna()
+    if valid.empty:
+        return None
+
+    peak_year = int(valid.idxmax())
+    ax.axvline(peak_year, ls="--", color="black", lw=1.1, alpha=0.9)
+    ax.text(
+        peak_year, 0.035, str(peak_year),
+        transform=ax.get_xaxis_transform(),
+        ha="center", va="bottom", fontsize=19
+    )
+    return peak_year
+
+def draw_model_series(ax, df, cmap):
+    columns = list(df.columns)
+    n = max(1, len(columns))
+    for i, column in enumerate(columns):
+        s = df[column].replace([np.inf, -np.inf], np.nan)
+        s = s.reindex(np.arange(int(s.index.min()), int(s.index.max()) + 1))
+        smoothed = s.rolling(3, min_periods=1, center=True).mean().where(s.notna())
+        color = cmap(0.4 + i * 0.45 / max(1, n - 1))
+        ax.plot(s.index, smoothed, lw=1.15, alpha=0.55, color=color, zorder=2)
+
+def draw_col(ax_gpp,ax_npp,ax_ratio,blk):
+    draw_model_series(ax_gpp,blk["gpp_plot"],plt.get_cmap("Blues"))
+    draw_model_series(ax_npp,blk["npp_plot"],plt.get_cmap("Oranges"))
+    ax_gpp.plot(blk["pc1_gpp"].index,blk["pc1_gpp"],lw=3.2,color=plt.get_cmap("Blues")(0.95),zorder=4)
+    ax_npp.plot(blk["pc1_npp"].index,blk["pc1_npp"],lw=3.2,color=plt.get_cmap("Oranges")(0.95),zorder=4)
+    ax_ratio.plot(blk["pc1_ratio"].index,blk["pc1_ratio"],lw=3.2,color=plt.get_cmap("Greens")(0.95),zorder=4)
+
+warm = prep_block(warm_gpp_csv, warm_npp_csv, "Warm")
+cold = prep_block(cold_gpp_csv, cold_npp_csv, "Cold")
+
+fig, axes = plt.subplots(3, 2, figsize=(15, 12), sharex=True)
+draw_col(axes[0, 0], axes[1, 0], axes[2, 0], warm)
+draw_col(axes[0, 1], axes[1, 1], axes[2, 1], cold)
+
+xleft = 1900
+xright = 2025
+xticks = np.arange(1900, 2021, 20)
+
+for row in range(3):
+    for col in range(2):
+        ax = axes[row, col]
+        ax.set_xlim(xleft, xright)
+        ax.set_xticks(xticks)
+        ax.xaxis.set_major_locator(MultipleLocator(20))
+        ax.grid(True, ls="--", lw=0.6, alpha=0.2)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.tick_params(axis="y", direction="out", labelsize=20, pad=8)
+        ax.tick_params(axis="x", direction="out", labelsize=20, pad=8)
+
+for ax in axes.ravel():
+    ax.set_autoscaley_on(True)
+    ax.relim()
+    ax.margins(y=0.08)
+    ax.autoscale_view(scalex=False, scaley=True)
+
+for row in [0, 1, 2]:
+    for col in [0, 1]:
+        if row < 2:
+            set_3_sci_int_ticks(axes[row, col])
         else:
-            da=ds[var].sel(window_center_year=slice(1980,2010))
-            arr=da.values
-            t_axes=tuple(da.dims.index(d) for d in da.dims if d not in ('latitude','longitude'))
-            if t_axes:
-                arr=median_ignore_nan(arr,axis=t_axes)
-            vals=arr[m]
-            med=float(median_ignore_nan(vals)) if vals.size>0 else np.nan
-        records.append((z,f,med))
-df=pd.DataFrame(records,columns=['zone_name','factor','median_delta_r_diff'])
-def sample_colors(cmap_name,n,lo=0.35,hi=0.75):
-    cmap=plt.get_cmap(cmap_name)
-    xs=np.linspace(lo,hi,n)
-    return [cmap(x) for x in xs]
-cat_cmap={'Moisture':'Blues','Temperature':'Greens','Radiation':'Purples','Drought':'YlOrBr'}
-cat_range={'Moisture':(0.4,0.75),'Temperature':(0.4,0.7),'Radiation':(0.45,0.75),'Drought':(0.45,0.7)}
-items_by_cat={c:[v for v in final_factors if cat_map.get(v)==c] for c in cat_order}
-colors_by_cat={c:sample_colors(cat_cmap[c],len(items_by_cat[c]),*cat_range[c]) for c in cat_order}
-color_map={v:col for c in cat_order for v,col in zip(items_by_cat[c],colors_by_cat[c])}
-cat_seq=[cat_map[f] for f in final_factors]
-bounds=[i-0.5 for i in range(1,len(final_factors)) if cat_seq[i]!=cat_seq[i-1]]
-data_by_zone={}
-for z in zones:
-    s=df[df['zone_name']==z].set_index('factor')['median_delta_r_diff']
-    data_by_zone[z]=s.reindex(final_factors)
-all_vals=[]
-for z in zones:
-    all_vals.append(data_by_zone[z].values.astype(float))
-all_vals=np.concatenate(all_vals)
-all_vals=all_vals[np.isfinite(all_vals)]
-if all_vals.size==0:
-    raise ValueError('No valid values are available for plotting')
-vmin=min(0.0,float(all_vals.min()))
-vmax=max(0.0,float(all_vals.max()))
-tick_locator=MaxNLocator(nbins=6)
-yticks=tick_locator.tick_values(vmin,vmax)
-yticks=yticks[(yticks>=vmin-1e-12)&(yticks<=vmax+1e-12)]
-def disp_name(s):
-    name=s.replace('_68','').replace('_summer','')
-    if name.lower()=='scpdsi':
-        return 'scPDSI'
-    return name
-def legend_column(categories):
-    entries=[]
-    for cat in categories:
-        items=items_by_cat[cat]
-        if items:
-            entries.append((Patch(facecolor='none',edgecolor='none'),f'$\\bf{{{cat}}}$'))
-            for v in items:
-                entries.append((Patch(facecolor=color_map[v],edgecolor='none'),disp_name(v)))
-    return entries
-fig,axes=plt.subplots(2,4,figsize=(24,14),sharey=True)
-axes=axes.ravel()
-for idx,z in enumerate(zones):
-    ax=axes[idx]
-    s=data_by_zone[z]
-    x=np.arange(len(final_factors))
-    ax.bar(x,np.nan_to_num(s.values.astype(float)),color=[color_map[f] for f in final_factors])
-    for b in bounds:
-        ax.axvline(b,ls='--',lw=1.2,color='k',alpha=0.5)
-    ax.axhline(0,lw=1.5,color='k',alpha=0.6)
-    ax.set_xlim(-0.5,len(final_factors)-0.5)
-    ax.set_ylim(vmin,vmax)
-    ax.set_yticks(yticks)
-    ax.set_xticks([])
-    if idx in [0,4]:
-        ax.set_ylabel(r'$\Delta r = r_{\mathrm{moving}} - r_{\mathrm{moving}\mid\mathrm{climate}}$', fontsize=22)
-        ax.tick_params(axis='y',labelleft=True)
-    else:
-        ax.tick_params(axis='y',labelleft=False)
-    ax.text(0.02,0.93,chr(97+idx),transform=ax.transAxes,ha='left',va='top',fontsize=28,fontweight='bold')
-    ax.text(0.98,0.93,name_map[z],transform=ax.transAxes,ha='right',va='top',fontsize=24,fontweight='bold')
-axes[7].axis('off')
-left_entries=legend_column(['Moisture','Temperature'])
-right_entries=legend_column(['Radiation','Drought'])
-nrows=max(len(left_entries),len(right_entries))
-blank_handle=Patch(facecolor='none',edgecolor='none')
-while len(left_entries)<nrows:
-    left_entries.append((blank_handle,''))
-while len(right_entries)<nrows:
-    right_entries.append((blank_handle,''))
-handles=[item[0] for item in left_entries]+[item[0] for item in right_entries]
-labels=[item[1] for item in left_entries]+[item[1] for item in right_entries]
-axes[7].legend(handles,labels,ncol=2,fontsize=20,loc='center',frameon=False,handlelength=1.2,handletextpad=0.6,columnspacing=2.0,borderpad=0.3)
-fig.tight_layout()
-fig.savefig(png_bar,bbox_inches='tight',dpi=600)
+            set_3_float_ticks(axes[row, col], nd=3)
+
+mark_peak_year(axes[0, 0], warm["pc1_gpp"])
+mark_peak_year(axes[1, 0], warm["pc1_npp"])
+mark_peak_year(axes[2, 0], warm["pc1_ratio"])
+mark_peak_year(axes[0, 1], cold["pc1_gpp"])
+mark_peak_year(axes[1, 1], cold["pc1_npp"])
+mark_peak_year(axes[2, 1], cold["pc1_ratio"])
+
+axes[0, 0].set_ylabel(r"GPP ($\mathrm{kg\ m^{-2}\ s^{-1}}$)", fontsize=24, labelpad=12)
+axes[1, 0].set_ylabel(r"NPP ($\mathrm{kg\ m^{-2}\ s^{-1}}$)", fontsize=24, labelpad=12)
+axes[2, 0].set_ylabel("NPP/GPP", fontsize=24, labelpad=12)
+
+for col, block in enumerate([warm, cold]):
+    axes[0, col].text(0.04, 0.90, f"PC1: {block['evr_gpp']*100:.1f}%", transform=axes[0, col].transAxes, ha="left", va="top", fontsize=19)
+    axes[1, col].text(0.04, 0.90, f"PC1: {block['evr_npp']*100:.1f}%", transform=axes[1, col].transAxes, ha="left", va="top", fontsize=19)
+    axes[2, col].text(0.04, 0.90, f"PC1: {block['evr_ratio']*100:.1f}%", transform=axes[2, col].transAxes, ha="left", va="top", fontsize=19)
+    axes[2, col].set_xlabel("Year", fontsize=24, labelpad=10)
+
+for col, region in enumerate(["Warm", "Cold"]):
+    axes[0, col].text(0.5, 1.015, region, transform=axes[0, col].transAxes, ha="center", va="bottom", fontsize=23, fontweight="bold")
+
+for ax, panel in zip(axes.ravel(), ["a", "b", "c", "d", "e", "f"]):
+    ax.text(0.97, 0.97, panel, transform=ax.transAxes, fontweight="bold", fontsize=26, ha="right", va="top")
+
+fig.subplots_adjust(left=0.15, right=0.98, bottom=0.105, top=0.96, wspace=0.24, hspace=0.15)
+fig.align_ylabels(axes[:, 0])
+
+fig.canvas.draw()
+for ax in axes[2, :]:
+    labels = ax.get_xticklabels()
+    if labels:
+        labels[0].set_ha("left")
+
+fig.savefig(out_png, bbox_inches="tight", pad_inches=0.08, dpi=600, facecolor="white")
 plt.close(fig)
-ds.close()
-print('✅ Saved figure:',png_bar)
+print("✅ Saved figure:", out_png)

@@ -1,128 +1,126 @@
+import re
 import numpy as np
-import pandas as pd
+import xarray as xr
 import matplotlib.pyplot as plt
+import geopandas as gpd
+import pandas as pd
+from matplotlib.ticker import MultipleLocator,FuncFormatter,FixedLocator
 from pathlib import Path
-from matplotlib.ticker import MultipleLocator,FormatStrFormatter,FuncFormatter
+plt.rcParams['font.family']='Times New Roman'
+plt.rcParams['mathtext.fontset']='custom'
+plt.rcParams['mathtext.rm']='Times New Roman'
+plt.rcParams['mathtext.it']='Times New Roman:italic'
+plt.rcParams['figure.dpi']=600
+plt.rcParams['axes.labelsize']=26
+plt.rcParams['xtick.labelsize']=22
+plt.rcParams['ytick.labelsize']=22
 ROOT=Path('D:/')
-METHOD='AgeDepSpline'
-ZONES=['B','C','Dfa','Dfb','Warm','Cold']
-ZONE_LABELS={'B':'Arid','C':'Temperate','Dfa':'Dfa','Dfb':'Dfb','Warm':'Warm','Cold':'Cold'}
-START_YEAR=1911
-DPI=600
-PEAK_COLOR='#2ca02c'
-MARK_YEARS=[1933,1998]
+nc1=ROOT/'data/Processed data/Sliding difference/Sliding difference1-1900-center.nc'
+eu_shp_path=ROOT/'data/Map/Europe 7-class.shp'
+na_shp_path=ROOT/'data/Map/Koppen_1991_2020_NA_big7_simple.shp'
+r_diff_dir=ROOT/'data/Processed data/r_diff and r_raw/AgeDepSpline (5+3)/All r_diff'
 out_png=ROOT / 'results/Extended Data Fig. 6.png'
-out_png.parent.mkdir(parents=True,exist_ok=True)
-plt.rcParams.update({'font.family':'Times New Roman','font.size':22,'mathtext.fontset':'custom','mathtext.rm':'Times New Roman','mathtext.it':'Times New Roman:italic','axes.unicode_minus':False,'figure.dpi':150,'savefig.dpi':DPI})
-styles=[('na','NA','#1f77b4','--',2.0),('eu','EU','#ff7f0e','--',2.0),('all','NA & EU',PEAK_COLOR,'-',2.8)]
-def format_r(value,pos):
-    return '0' if abs(value)<1e-10 else f'{value:.3f}'.rstrip('0').rstrip('.')
-def read_curve(path):
-    if not path.exists():
-        return None
+PLOT_Y0,PLOT_Y1=1911,2014
+YEAR_SHIFT=0
+TIME_DIM='window_center_year'
+PLOT_YEARS=np.arange(PLOT_Y0-YEAR_SHIFT,PLOT_Y1-YEAR_SHIFT+1)
+X_TICKS=[1920,1940,1960,1980,2000,2020]
+VARIABLES=['delta_SPEI12_68','delta_scpdsi_68','delta_tmp_68']
+COLORS={'delta_SPEI12_68':'#8c5e37','delta_scpdsi_68':'#d9a97c','delta_tmp_68':'#2b6f4e'}
+r_diff_label=r'$\mathit{r}_{\mathrm{moving}}$ (NA & EU)'
+ZONES=['Arid','Temperate','Dfa','Dfb']
+def get_zone_col(gdf):
+    for name in ['class7','CLASS7','zone','ZONE','Koppen','koppen','CLIMATE','climate','Class','class']:
+        if name in gdf.columns:return name
+    return [c for c in gdf.columns if c!='geometry'][0]
+def build_zone_masks(ds):
+    lat=ds['latitude'].values
+    lon=ds['longitude'].values
+    lon2,lat2=np.meshgrid(lon,lat)
+    idx=np.arange(lon2.size)
+    frame=pd.DataFrame({'lon':lon2.ravel(),'lat':lat2.ravel(),'idx':idx})
+    points=gpd.GeoDataFrame(frame,geometry=gpd.points_from_xy(frame.lon,frame.lat),crs='EPSG:4326')
+    eu=gpd.read_file(eu_shp_path)
+    na=gpd.read_file(na_shp_path)
+    eu=eu.set_crs('EPSG:4326') if eu.crs is None else eu.to_crs('EPSG:4326')
+    na=na.set_crs('EPSG:4326') if na.crs is None else na.to_crs('EPSG:4326')
+    eu_col,na_col=get_zone_col(eu),get_zone_col(na)
+    eu=eu[['geometry',eu_col]].rename(columns={eu_col:'zone'})
+    na=na[['geometry',na_col]].rename(columns={na_col:'zone'})
+    climate=gpd.GeoDataFrame(pd.concat([eu,na],ignore_index=True),crs='EPSG:4326')
+    joined=gpd.sjoin(points,climate,how='left',predicate='within')
+    zone_values=np.array(joined.set_index('idx')['zone'].reindex(idx).astype(str).values,dtype=object)
+    zone_values=np.char.strip(zone_values.astype(str))
+    aliases={'Arid':{'Arid','B'},'Temperate':{'Temperate','C'},'Dfa':{'Dfa'},'Dfb':{'Dfb'}}
+    masks={}
+    for zone_name,names in aliases.items():
+        mask=np.array([z in names for z in zone_values]).reshape(lat.size,lon.size)
+        masks[zone_name]=xr.DataArray(mask,coords={'latitude':lat,'longitude':lon},dims=('latitude','longitude'))
+    return masks
+def display_name(name):
+    name=name.removeprefix('delta_').removesuffix('_68')
+    return f"{re.sub('(?i)scpdsi','scPDSI',name)} (summer)"
+def da_to_series(da):
+    other_dims=[dim for dim in da.dims if dim!=TIME_DIM]
+    if other_dims:da=da.mean(other_dims,skipna=True)
+    series=da.to_pandas()
+    series.index=series.index+YEAR_SHIFT
+    return series.loc[(series.index>=PLOT_Y0)&(series.index<=PLOT_Y1)]
+def read_r_diff_series(zone):
+    file_map={'Arid':'B','Temperate':'C','Dfa':'Dfa','Dfb':'Dfb'}
+    if zone not in file_map:raise ValueError(f'Unknown zone: {zone}')
+    path=r_diff_dir/f"{file_map[zone]}.csv"
+    if not path.exists():raise FileNotFoundError(path)
     frame=pd.read_csv(path)
-    if not {'year','mean_r'}.issubset(frame.columns):
-        return None
+    if not {'year','mean_r'}.issubset(frame.columns):raise ValueError(f'Required columns are missing: {path}')
     frame=frame[['year','mean_r']].apply(pd.to_numeric,errors='coerce')
-    frame=frame[np.isfinite(frame['year'])]
-    frame['mean_r']=frame['mean_r'].where(np.isfinite(frame['mean_r']))
-    series=frame.groupby('year')['mean_r'].mean().sort_index()
-    series=series.loc[series.index>=START_YEAR]
-    return series if len(series)>0 else None
-def value_at_year(series,year):
-    if series is None:
-        return None
-    index=np.asarray(series.index,dtype=float)
-    values=series.to_numpy(dtype=float)
-    mask=np.isfinite(index)&np.isfinite(values)&np.isclose(index,float(year))
-    if not mask.any():
-        return None
-    i=np.where(mask)[0][0]
-    return int(year),float(values[i])
-def annotate_year(ax,point,text_height=0.90):
-    if point is None:
-        return
-    year,value=point
-    ax.axvline(year,color=PEAK_COLOR,linestyle='--',linewidth=1.2,zorder=2)
-    ax.scatter(year,value,s=38,color=PEAK_COLOR,edgecolors='white',linewidths=0.8,zorder=5)
-    ax.text(year,text_height,str(year),transform=ax.get_xaxis_transform(),ha='center',va='top',fontsize=18,color=PEAK_COLOR,zorder=6)
-def row_limits(zone_list,curves):
-    arrays=[]
-    for zone in zone_list:
-        for series in curves[zone].values():
-            if series is None:
-                continue
-            values=series.to_numpy(dtype=float)
-            values=values[np.isfinite(values)]
-            if values.size:
-                arrays.append(values)
-    if not arrays:
-        return -0.1,0.1
-    merged=np.concatenate(arrays)
-    low=float(merged.min())
-    high=float(merged.max())
-    span=high-low
-    if span<=0:
-        span=max(abs(high)*0.2,0.05)
-    return low-span*0.14,high+span*0.30
-base_dir=ROOT/'data/Processed data/r_diff and r_raw'/f'{METHOD} (5+3)'
-curves={}
-end_years=[]
-for zone in ZONES:
-    na=read_curve(base_dir/'North America r_diff'/f'{zone}.csv')
-    eu=read_curve(base_dir/'Europe r_diff'/f'{zone}.csv')
-    all_series=read_curve(base_dir/'All r_diff'/f'{zone}.csv')
-    curves[zone]={'na':na,'eu':eu,'all':all_series}
-    for series in (na,eu,all_series):
-        if series is None:
-            continue
-        values=series.to_numpy(dtype=float)
-        mask=np.isfinite(values)
-        if mask.any():
-            end_years.append(float(series.index.to_numpy(dtype=float)[mask].max()))
-if not end_years:
-    raise ValueError('No valid moving-correlation data available from 1920 onward')
-end_year=max(end_years)
-if end_year<=START_YEAR:
-    end_year=START_YEAR+20
-row_groups=[['B','C'],['Dfa','Dfb'],['Warm','Cold']]
-row_ylims=[row_limits(group,curves) for group in row_groups]
-fig,axes=plt.subplots(3,2,figsize=(12,14),sharex=True)
-fig.subplots_adjust(left=0.09,right=0.98,bottom=0.08,top=0.98,hspace=0.10,wspace=0.08)
-axes=axes.ravel()
-for index,zone in enumerate(ZONES):
-    ax=axes[index]
-    panel=curves[zone]
-    for key,label,color,linestyle,linewidth in styles:
-        series=panel[key]
-        if series is None:
-            continue
-        values=series.to_numpy(dtype=float)
-        if not np.isfinite(values).any():
-            continue
-        ax.plot(series.index.to_numpy(dtype=float),values,color=color,linestyle=linestyle,linewidth=linewidth,label=label)
-    row=index//2
-    col=index%2
-    y_min,y_max=row_ylims[row]
-    ax.set_xlim(START_YEAR,end_year)
-    ax.set_ylim(y_min,y_max)
-    ax.xaxis.set_major_locator(MultipleLocator(20))
-    ax.xaxis.set_major_formatter(FormatStrFormatter('%d'))
+    frame=frame[np.isfinite(frame['year'])&np.isfinite(frame['mean_r'])]
+    frame=frame.groupby('year',as_index=False)['mean_r'].mean().sort_values('year')
+    frame=frame[(frame['year']>=PLOT_Y0)&(frame['year']<=PLOT_Y1)]
+    return pd.Series(frame['mean_r'].to_numpy(dtype=float),index=frame['year'].to_numpy(dtype=int))
+def draw_zone_panel(ds,zone_mask,zone_name,reference,ax,letter,ylabel=None):
+    for name in VARIABLES:
+        series=da_to_series(ds[name].where(zone_mask))
+        ax.plot(series.index,series.values,lw=1.8,color=COLORS[name],label=display_name(name))
+    ax.plot(reference.index,reference.values,ls='-.',lw=2.2,color='k',label=r_diff_label)
+    ax.set_xlim(PLOT_Y0,PLOT_Y1)
+    ax.xaxis.set_major_locator(FixedLocator(X_TICKS))
     ax.yaxis.set_major_locator(MultipleLocator(0.2))
-    ax.yaxis.set_major_formatter(FuncFormatter(format_r))
-    ax.tick_params(axis='both',labelsize=18)
-    ax.tick_params(axis='x',which='major',bottom=True,top=False,labelbottom=row==2,length=5)
-    ax.tick_params(axis='y',which='both',left=True,right=False,labelleft=col==0,labelright=False)
-    ax.set_xlabel('Year' if row==2 else '',fontsize=22)
-    ax.set_ylabel(r'$\mathit{r}_{\mathrm{moving}}$' if col==0 else '',fontsize=22)
-    ax.text(0.02,0.98,chr(97+index),transform=ax.transAxes,ha='left',va='top',fontsize=26,fontweight='bold')
-    ax.text(0.98,0.98,ZONE_LABELS[zone],transform=ax.transAxes,ha='right',va='top',fontsize=20,fontweight='bold')
-    for year in MARK_YEARS:
-        point=value_at_year(panel['all'],year)
-        annotate_year(ax,point,text_height=0.90)
-handles,labels=axes[0].get_legend_handles_labels()
-if handles:
-    axes[0].legend(handles,labels,loc='lower right',fontsize=16,frameon=True,fancybox=False,edgecolor='black',borderpad=0.3,handlelength=1.7,handletextpad=0.5)
-fig.savefig(out_png,dpi=DPI,bbox_inches='tight',pad_inches=0.12,facecolor='white')
-plt.close(fig)
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v,p:f'{v:.1f}'))
+    ax.set_xlabel('Year',fontsize=26)
+    if ylabel is not None:ax.set_ylabel(ylabel,fontsize=26)
+    ax.text(0.02,0.98,letter,transform=ax.transAxes,ha='left',va='top',fontsize=30,fontweight='bold')
+    ax.text(0.98,0.98,zone_name,transform=ax.transAxes,ha='right',va='top',fontsize=24,fontweight='bold')
+    ax.legend(loc='upper left',bbox_to_anchor=(0.0,0.88),frameon=True,fontsize=17)
+    ax.margins(y=0.12)
+source=xr.open_dataset(nc1)
+ds=source.reindex({TIME_DIM:PLOT_YEARS})
+zone_masks=build_zone_masks(ds)
+references={zone:read_r_diff_series(zone) for zone in ZONES}
+fig,axes=plt.subplots(2,2,figsize=(18,13),dpi=600,sharex=True,sharey=False)
+axes=axes.ravel()
+letters=['a','b','c','d']
+for ax,zone_name,letter in zip(axes,ZONES,letters):
+    ylabel=r'$\Delta r = r_{\mathrm{moving}} - r_{\mathrm{moving}\mid\mathrm{climate}}$' if letter in ['a','c'] else None
+    draw_zone_panel(ds,zone_masks[zone_name],zone_name,references[zone_name],ax,letter,ylabel)
+ymin_ab=min(axes[0].get_ylim()[0],axes[1].get_ylim()[0])
+ymax_ab=max(axes[0].get_ylim()[1],axes[1].get_ylim()[1])
+axes[0].set_ylim(ymin_ab,ymax_ab)
+axes[1].set_ylim(ymin_ab,ymax_ab)
+ymin_cd=min(axes[2].get_ylim()[0],axes[3].get_ylim()[0])
+ymax_cd=max(axes[2].get_ylim()[1],axes[3].get_ylim()[1])
+axes[2].set_ylim(ymin_cd,ymax_cd)
+axes[3].set_ylim(ymin_cd,ymax_cd)
+for ax in [axes[0],axes[1]]:
+    ax.set_xlabel('')
+    ax.tick_params(axis='x',which='major',labelbottom=False,bottom=True)
+axes[1].set_ylabel('')
+axes[3].set_ylabel('')
+axes[1].tick_params(axis='y',which='both',labelleft=False,left=True)
+axes[3].tick_params(axis='y',which='both',labelleft=False,left=True)
+fig.tight_layout()
+out_png.parent.mkdir(parents=True,exist_ok=True)
+plt.savefig(out_png,bbox_inches='tight',pad_inches=0.02,facecolor='white',dpi=600)
+plt.close()
+source.close()
 print('✅ Saved figure:', out_png)

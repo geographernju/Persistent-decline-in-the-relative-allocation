@@ -1,126 +1,199 @@
-import re
-import numpy as np
-import xarray as xr
-import matplotlib.pyplot as plt
-import geopandas as gpd
-import pandas as pd
-from matplotlib.ticker import MultipleLocator,FuncFormatter,FixedLocator
+import os,numpy as np,pandas as pd,matplotlib.pyplot as plt,geopandas as gpd,xarray as xr
+from rasterio.transform import from_bounds
+from rasterio.features import rasterize
+from matplotlib.patches import Patch
+from matplotlib.ticker import MaxNLocator
 from pathlib import Path
 plt.rcParams['font.family']='Times New Roman'
-plt.rcParams['mathtext.fontset']='custom'
-plt.rcParams['mathtext.rm']='Times New Roman'
-plt.rcParams['mathtext.it']='Times New Roman:italic'
-plt.rcParams['figure.dpi']=600
-plt.rcParams['axes.labelsize']=26
-plt.rcParams['xtick.labelsize']=22
-plt.rcParams['ytick.labelsize']=22
 ROOT=Path('D:/')
-nc1=ROOT/'data/Processed data/Sliding difference/Sliding difference1-1900-center.nc'
-eu_shp_path=ROOT/'data/Map/Europe 7-class.shp'
+nc_path=ROOT/'data/Processed data/Sliding difference/Sliding difference1-1900-center.nc'
 na_shp_path=ROOT/'data/Map/Koppen_1991_2020_NA_big7_simple.shp'
-r_diff_dir=ROOT/'data/Processed data/r_diff and r_raw/AgeDepSpline (5+3)/All r_diff'
-out_png=ROOT / 'results/Extended Data Fig. 7.png'
-PLOT_Y0,PLOT_Y1=1911,2014
-YEAR_SHIFT=0
-TIME_DIM='window_center_year'
-PLOT_YEARS=np.arange(PLOT_Y0-YEAR_SHIFT,PLOT_Y1-YEAR_SHIFT+1)
-X_TICKS=[1920,1940,1960,1980,2000,2020]
-VARIABLES=['delta_SPEI12_68','delta_scpdsi_68','delta_tmp_68']
-COLORS={'delta_SPEI12_68':'#8c5e37','delta_scpdsi_68':'#d9a97c','delta_tmp_68':'#2b6f4e'}
-r_diff_label=r'$\mathit{r}_{\mathrm{moving}}$ (NA & EU)'
-ZONES=['Arid','Temperate','Dfa','Dfb']
-def get_zone_col(gdf):
-    for name in ['class7','CLASS7','zone','ZONE','Koppen','koppen','CLIMATE','climate','Class','class']:
-        if name in gdf.columns:return name
-    return [c for c in gdf.columns if c!='geometry'][0]
-def build_zone_masks(ds):
-    lat=ds['latitude'].values
-    lon=ds['longitude'].values
-    lon2,lat2=np.meshgrid(lon,lat)
-    idx=np.arange(lon2.size)
-    frame=pd.DataFrame({'lon':lon2.ravel(),'lat':lat2.ravel(),'idx':idx})
-    points=gpd.GeoDataFrame(frame,geometry=gpd.points_from_xy(frame.lon,frame.lat),crs='EPSG:4326')
-    eu=gpd.read_file(eu_shp_path)
-    na=gpd.read_file(na_shp_path)
-    eu=eu.set_crs('EPSG:4326') if eu.crs is None else eu.to_crs('EPSG:4326')
-    na=na.set_crs('EPSG:4326') if na.crs is None else na.to_crs('EPSG:4326')
-    eu_col,na_col=get_zone_col(eu),get_zone_col(na)
-    eu=eu[['geometry',eu_col]].rename(columns={eu_col:'zone'})
-    na=na[['geometry',na_col]].rename(columns={na_col:'zone'})
-    climate=gpd.GeoDataFrame(pd.concat([eu,na],ignore_index=True),crs='EPSG:4326')
-    joined=gpd.sjoin(points,climate,how='left',predicate='within')
-    zone_values=np.array(joined.set_index('idx')['zone'].reindex(idx).astype(str).values,dtype=object)
-    zone_values=np.char.strip(zone_values.astype(str))
-    aliases={'Arid':{'Arid','B'},'Temperate':{'Temperate','C'},'Dfa':{'Dfa'},'Dfb':{'Dfb'}}
-    masks={}
-    for zone_name,names in aliases.items():
-        mask=np.array([z in names for z in zone_values]).reshape(lat.size,lon.size)
-        masks[zone_name]=xr.DataArray(mask,coords={'latitude':lat,'longitude':lon},dims=('latitude','longitude'))
-    return masks
-def display_name(name):
-    name=name.removeprefix('delta_').removesuffix('_68')
-    return f"{re.sub('(?i)scpdsi','scPDSI',name)} (summer)"
-def da_to_series(da):
-    other_dims=[dim for dim in da.dims if dim!=TIME_DIM]
-    if other_dims:da=da.mean(other_dims,skipna=True)
-    series=da.to_pandas()
-    series.index=series.index+YEAR_SHIFT
-    return series.loc[(series.index>=PLOT_Y0)&(series.index<=PLOT_Y1)]
-def read_r_diff_series(zone):
-    file_map={'Arid':'B','Temperate':'C','Dfa':'Dfa','Dfb':'Dfb'}
-    if zone not in file_map:raise ValueError(f'Unknown zone: {zone}')
-    path=r_diff_dir/f"{file_map[zone]}.csv"
-    if not path.exists():raise FileNotFoundError(path)
-    frame=pd.read_csv(path)
-    if not {'year','mean_r'}.issubset(frame.columns):raise ValueError(f'Required columns are missing: {path}')
-    frame=frame[['year','mean_r']].apply(pd.to_numeric,errors='coerce')
-    frame=frame[np.isfinite(frame['year'])&np.isfinite(frame['mean_r'])]
-    frame=frame.groupby('year',as_index=False)['mean_r'].mean().sort_values('year')
-    frame=frame[(frame['year']>=PLOT_Y0)&(frame['year']<=PLOT_Y1)]
-    return pd.Series(frame['mean_r'].to_numpy(dtype=float),index=frame['year'].to_numpy(dtype=int))
-def draw_zone_panel(ds,zone_mask,zone_name,reference,ax,letter,ylabel=None):
-    for name in VARIABLES:
-        series=da_to_series(ds[name].where(zone_mask))
-        ax.plot(series.index,series.values,lw=1.8,color=COLORS[name],label=display_name(name))
-    ax.plot(reference.index,reference.values,ls='-.',lw=2.2,color='k',label=r_diff_label)
-    ax.set_xlim(PLOT_Y0,PLOT_Y1)
-    ax.xaxis.set_major_locator(FixedLocator(X_TICKS))
-    ax.yaxis.set_major_locator(MultipleLocator(0.2))
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda v,p:f'{v:.1f}'))
-    ax.set_xlabel('Year',fontsize=26)
-    if ylabel is not None:ax.set_ylabel(ylabel,fontsize=26)
-    ax.text(0.02,0.98,letter,transform=ax.transAxes,ha='left',va='top',fontsize=30,fontweight='bold')
-    ax.text(0.98,0.98,zone_name,transform=ax.transAxes,ha='right',va='top',fontsize=24,fontweight='bold')
-    ax.legend(loc='upper left',bbox_to_anchor=(0.0,0.88),frameon=True,fontsize=17)
-    ax.margins(y=0.12)
-source=xr.open_dataset(nc1)
-ds=source.reindex({TIME_DIM:PLOT_YEARS})
-zone_masks=build_zone_masks(ds)
-references={zone:read_r_diff_series(zone) for zone in ZONES}
-fig,axes=plt.subplots(2,2,figsize=(18,13),dpi=600,sharex=True,sharey=False)
+eu_shp_path=ROOT/'data/Map/Europe 7-class.shp'
+out_dir=ROOT / 'results'
+os.makedirs(out_dir,exist_ok=True)
+png_bar=ROOT / 'results/Extended Data Fig. 7.png'
+plt.rcParams['axes.unicode_minus']=False
+plt.rcParams['xtick.labelsize']=20
+plt.rcParams['ytick.labelsize']=22
+plt.rcParams['figure.dpi']=600
+ds=xr.open_dataset(nc_path)
+lon=ds['longitude'].values
+lat=ds['latitude'].values
+nx=lon.size
+ny=lat.size
+left=float(np.nanmin(lon))
+right=float(np.nanmax(lon))
+bottom=float(np.nanmin(lat))
+top=float(np.nanmax(lat))
+transform=from_bounds(left,bottom,right,top,nx,ny)
+var_names=[v for v in ds.data_vars if v.startswith('delta_') and ('68' in v or 'summer' in v.lower())]
+base_factors=[]
+for v in var_names:
+    base_factors.append(v.split('delta_')[1])
+base_factors=list(dict.fromkeys(base_factors))
+Moisture_keys=[s.lower() for s in ['pet_','VPD_','RH_']]
+temp_keys=[s.lower() for s in ['vap_','tmp_','stl1_']]
+rad_keys=[s.lower() for s in ['cld_']]
+drought_keys=[s.lower() for s in ['spei6_','spei12_','scpdsi_']]
+cat_map={}
+for f in base_factors:
+    s=f.lower()
+    if any(k in s for k in Moisture_keys):
+        cat_map[f]='Moisture'
+    elif any(k in s for k in temp_keys):
+        cat_map[f]='Temperature'
+    elif any(k in s for k in rad_keys):
+        cat_map[f]='Radiation'
+    elif any(k in s for k in drought_keys):
+        cat_map[f]='Drought'
+cat_order=['Moisture','Temperature','Radiation','Drought']
+final_factors=[f for c in cat_order for f in base_factors if cat_map.get(f)==c]
+gdf_na=gpd.read_file(na_shp_path)
+gdf_eu=gpd.read_file(eu_shp_path)
+if gdf_na.crs is None:
+    gdf_na=gdf_na.set_crs(epsg=4326)
+else:
+    gdf_na=gdf_na.to_crs(epsg=4326)
+if gdf_eu.crs is None:
+    gdf_eu=gdf_eu.set_crs(epsg=4326)
+else:
+    gdf_eu=gdf_eu.to_crs(epsg=4326)
+cand_fields=['zone_name','big7','ZONE','Class','class','class_simple','Koppen','KOPPEN','NAME','name']
+na_field=None
+for f in cand_fields:
+    if f in gdf_na.columns:
+        na_field=f
+        break
+eu_field=None
+for f in cand_fields:
+    if f in gdf_eu.columns:
+        eu_field=f
+        break
+if na_field is None:
+    raise ValueError('No valid climate-zone field found in the North America shapefile')
+if eu_field is None:
+    raise ValueError('No valid climate-zone field found in the Europe shapefile')
+base_zone_order=['A','B','C','Dfa','Dfb','D other','E']
+gdf_na=gdf_na[gdf_na[na_field].isin(base_zone_order)].copy()
+gdf_eu=gdf_eu[gdf_eu[eu_field].isin(base_zone_order)].copy()
+gdf_na['zone_name']=gdf_na[na_field]
+gdf_eu['zone_name']=gdf_eu[eu_field]
+gdf=pd.concat([gdf_na,gdf_eu],ignore_index=True)
+zones=['B','C','Dfa','Dfb','Warm','Cold','All']
+name_map={'B':'Arid','C':'Temperate','Dfa':'Dfa','Dfb':'Dfb','Warm':'Warm','Cold':'Cold','All':'All'}
+def median_ignore_nan(values,axis=None):
+    masked=np.ma.masked_invalid(values)
+    result=np.ma.median(masked,axis=axis)
+    return np.asarray(np.ma.filled(result,np.nan))
+def zone_mask_from_names(names):
+    geom=list(gdf[gdf['zone_name'].isin(names)].geometry)
+    if len(geom)==0:
+        return np.zeros((ny,nx),dtype=bool)
+    arr=rasterize([(g,1) for g in geom],out_shape=(ny,nx),transform=transform,fill=0,all_touched=True,dtype='uint8')
+    arr=np.flipud(arr)
+    return arr.astype(bool)
+zone_masks={
+    'B':zone_mask_from_names(['B']),
+    'C':zone_mask_from_names(['C']),
+    'Dfa':zone_mask_from_names(['Dfa']),
+    'Dfb':zone_mask_from_names(['Dfb']),
+    'Warm':zone_mask_from_names(['A','B','C','Dfa','Dfb']),
+    'Cold':zone_mask_from_names(['D other','E']),
+    'All':zone_mask_from_names(['A','B','C','Dfa','Dfb','D other','E'])
+}
+records=[]
+for z in zones:
+    m=zone_masks[z]
+    for f in final_factors:
+        var='delta_'+f
+        if var not in ds.data_vars:
+            med=np.nan
+        else:
+            da=ds[var].sel(window_center_year=slice(1980,2010))
+            arr=da.values
+            t_axes=tuple(da.dims.index(d) for d in da.dims if d not in ('latitude','longitude'))
+            if t_axes:
+                arr=median_ignore_nan(arr,axis=t_axes)
+            vals=arr[m]
+            med=float(median_ignore_nan(vals)) if vals.size>0 else np.nan
+        records.append((z,f,med))
+df=pd.DataFrame(records,columns=['zone_name','factor','median_delta_r_diff'])
+def sample_colors(cmap_name,n,lo=0.35,hi=0.75):
+    cmap=plt.get_cmap(cmap_name)
+    xs=np.linspace(lo,hi,n)
+    return [cmap(x) for x in xs]
+cat_cmap={'Moisture':'Blues','Temperature':'Greens','Radiation':'Purples','Drought':'YlOrBr'}
+cat_range={'Moisture':(0.4,0.75),'Temperature':(0.4,0.7),'Radiation':(0.45,0.75),'Drought':(0.45,0.7)}
+items_by_cat={c:[v for v in final_factors if cat_map.get(v)==c] for c in cat_order}
+colors_by_cat={c:sample_colors(cat_cmap[c],len(items_by_cat[c]),*cat_range[c]) for c in cat_order}
+color_map={v:col for c in cat_order for v,col in zip(items_by_cat[c],colors_by_cat[c])}
+cat_seq=[cat_map[f] for f in final_factors]
+bounds=[i-0.5 for i in range(1,len(final_factors)) if cat_seq[i]!=cat_seq[i-1]]
+data_by_zone={}
+for z in zones:
+    s=df[df['zone_name']==z].set_index('factor')['median_delta_r_diff']
+    data_by_zone[z]=s.reindex(final_factors)
+all_vals=[]
+for z in zones:
+    all_vals.append(data_by_zone[z].values.astype(float))
+all_vals=np.concatenate(all_vals)
+all_vals=all_vals[np.isfinite(all_vals)]
+if all_vals.size==0:
+    raise ValueError('No valid values are available for plotting')
+vmin=min(0.0,float(all_vals.min()))
+vmax=max(0.0,float(all_vals.max()))
+tick_locator=MaxNLocator(nbins=6)
+yticks=tick_locator.tick_values(vmin,vmax)
+yticks=yticks[(yticks>=vmin-1e-12)&(yticks<=vmax+1e-12)]
+def disp_name(s):
+    name=s.replace('_68','').replace('_summer','')
+    if name.lower()=='scpdsi':
+        return 'scPDSI'
+    return name
+def legend_column(categories):
+    entries=[]
+    for cat in categories:
+        items=items_by_cat[cat]
+        if items:
+            entries.append((Patch(facecolor='none',edgecolor='none'),f'$\\bf{{{cat}}}$'))
+            for v in items:
+                entries.append((Patch(facecolor=color_map[v],edgecolor='none'),disp_name(v)))
+    return entries
+fig,axes=plt.subplots(2,4,figsize=(24,14),sharey=True)
 axes=axes.ravel()
-letters=['a','b','c','d']
-for ax,zone_name,letter in zip(axes,ZONES,letters):
-    ylabel=r'$\Delta r = r_{\mathrm{moving}} - r_{\mathrm{moving}\mid\mathrm{climate}}$' if letter in ['a','c'] else None
-    draw_zone_panel(ds,zone_masks[zone_name],zone_name,references[zone_name],ax,letter,ylabel)
-ymin_ab=min(axes[0].get_ylim()[0],axes[1].get_ylim()[0])
-ymax_ab=max(axes[0].get_ylim()[1],axes[1].get_ylim()[1])
-axes[0].set_ylim(ymin_ab,ymax_ab)
-axes[1].set_ylim(ymin_ab,ymax_ab)
-ymin_cd=min(axes[2].get_ylim()[0],axes[3].get_ylim()[0])
-ymax_cd=max(axes[2].get_ylim()[1],axes[3].get_ylim()[1])
-axes[2].set_ylim(ymin_cd,ymax_cd)
-axes[3].set_ylim(ymin_cd,ymax_cd)
-for ax in [axes[0],axes[1]]:
-    ax.set_xlabel('')
-    ax.tick_params(axis='x',which='major',labelbottom=False,bottom=True)
-axes[1].set_ylabel('')
-axes[3].set_ylabel('')
-axes[1].tick_params(axis='y',which='both',labelleft=False,left=True)
-axes[3].tick_params(axis='y',which='both',labelleft=False,left=True)
+for idx,z in enumerate(zones):
+    ax=axes[idx]
+    s=data_by_zone[z]
+    x=np.arange(len(final_factors))
+    ax.bar(x,np.nan_to_num(s.values.astype(float)),color=[color_map[f] for f in final_factors])
+    for b in bounds:
+        ax.axvline(b,ls='--',lw=1.2,color='k',alpha=0.5)
+    ax.axhline(0,lw=1.5,color='k',alpha=0.6)
+    ax.set_xlim(-0.5,len(final_factors)-0.5)
+    ax.set_ylim(vmin,vmax)
+    ax.set_yticks(yticks)
+    ax.set_xticks([])
+    if idx in [0,4]:
+        ax.set_ylabel(r'$\Delta r = r_{\mathrm{moving}} - r_{\mathrm{moving}\mid\mathrm{climate}}$', fontsize=22)
+        ax.tick_params(axis='y',labelleft=True)
+    else:
+        ax.tick_params(axis='y',labelleft=False)
+    ax.text(0.02,0.93,chr(97+idx),transform=ax.transAxes,ha='left',va='top',fontsize=28,fontweight='bold')
+    ax.text(0.98,0.93,name_map[z],transform=ax.transAxes,ha='right',va='top',fontsize=24,fontweight='bold')
+axes[7].axis('off')
+left_entries=legend_column(['Moisture','Temperature'])
+right_entries=legend_column(['Radiation','Drought'])
+nrows=max(len(left_entries),len(right_entries))
+blank_handle=Patch(facecolor='none',edgecolor='none')
+while len(left_entries)<nrows:
+    left_entries.append((blank_handle,''))
+while len(right_entries)<nrows:
+    right_entries.append((blank_handle,''))
+handles=[item[0] for item in left_entries]+[item[0] for item in right_entries]
+labels=[item[1] for item in left_entries]+[item[1] for item in right_entries]
+axes[7].legend(handles,labels,ncol=2,fontsize=20,loc='center',frameon=False,handlelength=1.2,handletextpad=0.6,columnspacing=2.0,borderpad=0.3)
 fig.tight_layout()
-out_png.parent.mkdir(parents=True,exist_ok=True)
-plt.savefig(out_png,bbox_inches='tight',pad_inches=0.02,facecolor='white',dpi=600)
-plt.close()
-source.close()
-print('✅ Saved figure:', out_png)
+fig.savefig(png_bar,bbox_inches='tight',dpi=600)
+plt.close(fig)
+ds.close()
+print('✅ Saved figure:',png_bar)

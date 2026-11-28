@@ -71,11 +71,11 @@ Each entry below corresponds to `code/<Figure>.py` and `results/<Figure>.png`. P
 | Extended Data Fig. 1 | Climate-zone moving correlations for the S2 NPP products. | AgeDepSpline `(5+3)` reconstruction; `data/NPP and GPP/S2_npp9-8/`; regional climate maps. |
 | Extended Data Fig. 2 | TRW/NPP sensitivity to detrending method, spatial support, and the nppTree alternative. | ModNegExp, SFRCS, Spline, and AgeDepSpline reconstructions; selected S2 NPP products; ISBA-CTRIP nppTree; maps. |
 | Extended Data Fig. 3 | Site-level TRW/NPP changes, spatial trends, plant-group comparisons, and the 12 most represented species. | Tree-ring site metadata; `Detrending/fill/AgeDepSpline+fill.csv`; the three selected S2 NPP products; world boundaries. |
-| Extended Data Fig. 4 | Warm- and cold-region GPP, NPP, and NPP/GPP time series. | `GPP and NPP/warm_gpp.csv`, `warm_npp.csv`, `cold_gpp.csv`, and `cold_npp.csv`. |
-| Extended Data Fig. 5 | Moving-correlation sensitivity to detrending, spatial support, and the nppTree configuration. | Six alternative configuration folders in `r_diff and r_raw/`. |
-| Extended Data Fig. 6 | Climate-zone moving correlations for North America, Europe, and the combined region. | AgeDepSpline `(5+3)` regional moving-correlation CSVs. |
-| Extended Data Fig. 7 | Temporal changes in climate-control effects alongside moving correlations. | Sliding-difference NetCDF; maps; AgeDepSpline `(5+3)/All r_diff/` CSVs. |
-| Extended Data Fig. 8 | Climate-zone summaries of correlation changes after controlling for climate variables. | Sliding-difference NetCDF and regional climate maps. |
+| Extended Data Fig. 4 | Moving-correlation sensitivity to detrending, spatial support, and the nppTree configuration. | Six alternative configuration folders in `r_diff and r_raw/`. |
+| Extended Data Fig. 5 | Climate-zone moving correlations for North America, Europe, and the combined region. | AgeDepSpline `(5+3)` regional moving-correlation CSVs. |
+| Extended Data Fig. 6 | Temporal changes in climate-control effects alongside moving correlations. | Sliding-difference NetCDF; maps; AgeDepSpline `(5+3)/All r_diff/` CSVs. |
+| Extended Data Fig. 7 | Climate-zone summaries of correlation changes after controlling for climate variables. | Sliding-difference NetCDF and regional climate maps. |
+| Extended Data Fig. 8 | Warm- and cold-region GPP, NPP, and NPP/GPP time series. | `GPP and NPP/warm_gpp.csv`, `warm_npp.csv`, `cold_gpp.csv`, and `cold_npp.csv`. |
 | Extended Data Fig. 9 | Site-pair correlations versus distance, variogram-model validation, and cumulative kriging weights. | Tree-ring site metadata; filled AgeDepSpline chronologies; `TRW/recon_mask (5+3).nc`. |
 | Supplementary Fig. 1 | Robustness of gridded TRW to spatially stratified removal of 10% of sites, repeated five times for four detrending methods. | Site metadata; four filled chronology tables; four full-site `(5+3)` reconstructions; `TRW/recon_mask (5+3).nc`. |
 | Supplementary Fig. 2 | North American spatial first-difference TRW–NPP correlations during 1981–2010. | AgeDepSpline `(5+3)` reconstruction; S2 NPP products; `World_countries.shp`. |
